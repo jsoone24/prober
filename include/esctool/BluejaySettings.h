@@ -105,8 +105,17 @@ namespace BJ {
 }
 
 bool bj_parse_identity(const BluejayRawEeprom& raw, BluejayIdentity* out);
+bool bj_validate_identity(const BluejayIdentity& id, std::string* reason = nullptr);
 bool bj_parse_settings(const BluejayRawEeprom& raw, const BluejayIdentity& id, BluejaySettings* out);
 bool bj_make_display(const BluejaySettings& s, const BluejayIdentity& id, BluejaySettingsDisplay* out);
+
+bool bj_migrate_settings(const std::vector<uint8_t>& old_page,
+                         const std::vector<uint8_t>& new_defaults,
+                         std::vector<uint8_t>* migrated,
+                         std::string* reason = nullptr);
+bool bj_can_preserve_settings(const std::vector<uint8_t>& old_page,
+                              const std::vector<uint8_t>& new_defaults,
+                              std::string* reason = nullptr);
 
 int bj_startup_power_min_to_display(uint8_t raw);
 int bj_startup_power_max_to_display(uint8_t raw);

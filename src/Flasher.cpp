@@ -144,8 +144,21 @@ MspRestoreResult Flasher::exit_passthrough_and_restore_msp(int timeout_ms) {
 }
 
 bool Flasher::bringup_4way(){
-  if (!fw_.test_alive()){ log_.info("4-way: no response to TestAlive"); return false; }
-  auto pv = fw_.proto_ver(); auto iv = fw_.iface_ver(); auto nm = fw_.iface_name();
+  const bool alive = fw_.test_alive();
+  auto pv = fw_.proto_ver();
+
+  // ArduPilot returns GENERAL_ERROR to TestAlive before DeviceInitFlash/select.
+  // A valid protocol-version response still proves that the 4-way interface is
+  // active; keep the strict failure for interfaces that answer neither command.
+  if (!alive && !pv) {
+    log_.info("4-way interface did not respond");
+    return false;
+  }
+  if (!alive) {
+    log_.info("4-way: pre-selection TestAlive rejected; continuing for ArduPilot");
+  }
+
+  auto iv = fw_.iface_ver(); auto nm = fw_.iface_name();
   log_.info(std::string("4-way: Protocol v") + (pv? std::to_string(*pv):"?") + (iv? std::string(", Interface v")+std::to_string(iv->first)+"."+std::to_string(iv->second):"") + (nm.empty()?"":std::string(", Name='")+nm+"'"));
   fw_.set_mode_silabs();
   return true;
@@ -483,6 +496,15 @@ bool Flasher::flash_one(int idx, const std::string& hex_path, VerifyMode verify_
 
   if (sm == SettingsMode::PRESERVE) {
     if (settings_in_image()) {
+      old_settings_page = read_flash_range(eeprom_start, (uint32_t)m->page_size, /*retries=*/3);
+      new_settings_defaults = ih.build(eeprom_start, eeprom_end_excl);
+      std::string preserve_reason;
+      if (!bj_can_preserve_settings(old_settings_page, new_settings_defaults, &preserve_reason)) {
+        last_error_ = "settings preservation refused: " + preserve_reason;
+        log_.info(last_error_);
+        log_.info("Use --settings migrate for a compatible Bluejay upgrade, or --settings erase when replacing BLHeli_S.");
+        return false;
+      }
       log_.info("Warning: HEX includes data in settings page [0x" + [&](){ char b[8]; snprintf(b,8,"%04X", (uint16_t)settings_start); return std::string(b);}() + "..0x" + [&](){ char b[8]; snprintf(b,8,"%04X", (uint16_t)settings_end_excl); return std::string(b);}() + ") — preserving settings");
       mask_settings_in_image();
     }
@@ -493,12 +515,14 @@ bool Flasher::flash_one(int idx, const std::string& hex_path, VerifyMode verify_
       old_settings_page = read_flash_range(eeprom_start, (uint32_t)m->page_size, /*retries=*/3);
     }
     settings_to_write = new_settings_defaults;
-    if (sm == SettingsMode::MIGRATE && old_settings_page.size() == settings_to_write.size()) {
-      settings_to_write = new_settings_defaults;
-      std::copy(old_settings_page.begin(), old_settings_page.end(), settings_to_write.begin());
-      if (settings_to_write.size() >= 2 && new_settings_defaults.size() >= 2) {
-        settings_to_write[0] = new_settings_defaults[0];
-        settings_to_write[1] = new_settings_defaults[1];
+    if (sm == SettingsMode::MIGRATE) {
+      std::string migrate_reason;
+      if (!bj_migrate_settings(old_settings_page, new_settings_defaults,
+                               &settings_to_write, &migrate_reason)) {
+        last_error_ = "settings migration refused: " + migrate_reason;
+        log_.info(last_error_);
+        log_.info("Use --settings erase to install the firmware defaults, or --settings preserve to keep the existing page unchanged.");
+        return false;
       }
     }
   }
@@ -1023,6 +1047,7 @@ bool Flasher::read_settings_full(int idx, ReadRowFull* out, bool allow_alt_addre
   if (out) *out = ReadRowFull{};
   if (out) out->esc = idx + 1;
 
+  std::string last_parse_error;
   for (int parse_attempt = 0; parse_attempt < 2; ++parse_attempt) {
     SelectionReport rep;
     std::vector<uint8_t> data;
@@ -1043,7 +1068,15 @@ bool Flasher::read_settings_full(int idx, ReadRowFull* out, bool allow_alt_addre
     BluejayIdentity id{};
     BluejaySettings s{};
     BluejaySettingsDisplay d{};
-    if (!bj_parse_identity(raw, &id) || !bj_parse_settings(raw, id, &s) || !bj_make_display(s, id, &d)) {
+    std::string identity_reason;
+    if (!bj_parse_identity(raw, &id) || !bj_validate_identity(id, &identity_reason)) {
+      last_parse_error = identity_reason.empty() ? "identity parse failed" : identity_reason;
+      fw_.reset_esc(idx);
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      continue;
+    }
+    if (!bj_parse_settings(raw, id, &s) || !bj_make_display(s, id, &d)) {
+      last_parse_error = "settings parse failed";
       fw_.reset_esc(idx);
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
       continue;
@@ -1062,7 +1095,7 @@ bool Flasher::read_settings_full(int idx, ReadRowFull* out, bool allow_alt_addre
     return true;
   }
 
-  if (out) out->error = "parse failed";
+  if (out) out->error = last_parse_error.empty() ? "parse failed" : last_parse_error;
   return false;
 }
 
@@ -1163,8 +1196,9 @@ bool Flasher::update_settings(int idx, const SettingsPatch& patch, BluejaySettin
   BluejayRawEeprom raw{};
   std::copy(page.begin(), page.begin() + std::min(page.size(), (size_t)BJ::EEPROM_SIZE), raw.bytes.begin());
   BluejayIdentity id{};
-  if (!bj_parse_identity(raw, &id)) {
-    log_.info("update_settings: failed to parse identity");
+  std::string identity_reason;
+  if (!bj_parse_identity(raw, &id) || !bj_validate_identity(id, &identity_reason)) {
+    log_.info("update_settings: refusing non-Bluejay settings page: " + identity_reason);
     return false;
   }
   log_.info("Current: Bluejay v" + std::to_string(id.fw_main) + "." + std::to_string(id.fw_sub) + " (layout " + std::to_string(id.layout_version) + ")");
