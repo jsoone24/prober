@@ -50,33 +50,51 @@ if(ESCTOOL_WITH_DESKTOP_TRANSPORT)
   target_include_directories(esctool_core PRIVATE src/transport ${CSERIALPORT_INCLUDE_DIR})
   target_link_libraries(esctool_core PRIVATE libcserialport)
 endif()
-add_executable(prober_cli src/flasher_main.cpp)
-set_target_properties(prober_cli PROPERTIES OUTPUT_NAME "prober")
-target_include_directories(prober_cli PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/transport
-  ${CSERIALPORT_INCLUDE_DIR}
-)
-target_link_libraries(prober_cli PRIVATE libcserialport)
+if(ESCTOOL_WITH_DESKTOP_TRANSPORT)
+  add_executable(prober_cli src/flasher_main.cpp)
+  set_target_properties(prober_cli PROPERTIES OUTPUT_NAME "prober")
+  target_include_directories(prober_cli PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/transport
+    ${CSERIALPORT_INCLUDE_DIR}
+  )
+  target_link_libraries(prober_cli PRIVATE libcserialport esctool_core)
+endif()
 
 if(MSVC)
   target_compile_options(esctool_core PRIVATE /W4)
-  target_compile_options(prober_cli PRIVATE /W4)
+  if(TARGET prober_cli)
+    target_compile_options(prober_cli PRIVATE /W4)
+  endif()
 else()
   target_compile_options(esctool_core PRIVATE -Wall -Wextra -Wpedantic)
-  target_compile_options(prober_cli PRIVATE -Wall -Wextra -Wpedantic)
+  if(TARGET prober_cli)
+    target_compile_options(prober_cli PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
 endif()
-target_link_libraries(prober_cli PRIVATE esctool_core)
 
 if(WIN32)
   target_link_libraries(esctool_core PRIVATE setupapi)
 endif()
 
-if(MINGW)
+if(MINGW AND TARGET prober_cli)
   target_link_options(prober_cli PRIVATE -static-libgcc -static-libstdc++ -Wl,-Bstatic,--whole-archive -lwinpthread -Wl,--no-whole-archive,-Bdynamic)
 endif()
 
 option(BUILD_GUI "Build native Qt GUI" ON)
 if(BUILD_GUI)
+  if(NOT ESCTOOL_WITH_DESKTOP_TRANSPORT)
+    message(FATAL_ERROR "BUILD_GUI requires ESCTOOL_WITH_DESKTOP_TRANSPORT=ON")
+  endif()
   add_subdirectory(gui)
   add_subdirectory(gui_launcher)
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(bluejay_settings_test
+    tests/BluejaySettingsTest.cpp
+    src/BluejaySettings.cpp
+  )
+  target_include_directories(bluejay_settings_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME bluejay_settings COMMAND bluejay_settings_test)
 endif()

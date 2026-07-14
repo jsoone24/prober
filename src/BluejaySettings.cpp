@@ -36,6 +36,148 @@ bool bj_parse_identity(const BluejayRawEeprom& raw, BluejayIdentity* out) {
   return true;
 }
 
+bool bj_validate_identity(const BluejayIdentity& id, std::string* reason) {
+  auto fail = [&](const std::string& why) {
+    if (reason) *reason = why;
+    return false;
+  };
+
+  // Bluejay started its EEPROM layout numbering at 200. BLHeli_S layouts use
+  // much smaller values (for example, layout 33) despite sharing most offsets.
+  if (id.layout_version < 200 || id.layout_version == 0xFF) {
+    return fail("layout " + std::to_string(id.layout_version) + " is not a Bluejay layout");
+  }
+  if (id.fw_main == 0xFF && id.fw_sub == 0xFF) {
+    return fail("firmware version is erased");
+  }
+  if (id.layout_name.size() < 5 || id.layout_name.front() != '#' || id.layout_name.back() != '#') {
+    return fail("target layout tag is missing or malformed");
+  }
+  for (size_t i = 1; i + 1 < id.layout_name.size(); ++i) {
+    const unsigned char c = (unsigned char)id.layout_name[i];
+    if (!(std::isalnum(c) || c == '_')) {
+      return fail("target layout tag contains unsupported characters");
+    }
+  }
+  if (id.pwm_khz != 0 && id.pwm_khz != 24 && id.pwm_khz != 48 && id.pwm_khz != 96) {
+    return fail("unsupported Bluejay PWM frequency " + std::to_string(id.pwm_khz));
+  }
+
+  if (reason) reason->clear();
+  return true;
+}
+
+static bool identity_from_page(const std::vector<uint8_t>& page,
+                               BluejayIdentity* id,
+                               std::string* reason) {
+  if (page.size() < BJ::EEPROM_SIZE) {
+    if (reason) *reason = "settings page is too short";
+    return false;
+  }
+  BluejayRawEeprom raw{};
+  std::copy_n(page.begin(), BJ::EEPROM_SIZE, raw.bytes.begin());
+  return bj_parse_identity(raw, id) && bj_validate_identity(*id, reason);
+}
+
+bool bj_can_preserve_settings(const std::vector<uint8_t>& old_page,
+                              const std::vector<uint8_t>& new_defaults,
+                              std::string* reason) {
+  BluejayIdentity old_id{};
+  BluejayIdentity new_id{};
+  std::string why;
+  if (!identity_from_page(old_page, &old_id, &why)) {
+    if (reason) *reason = "existing settings are not compatible Bluejay settings: " + why;
+    return false;
+  }
+  if (!identity_from_page(new_defaults, &new_id, &why)) {
+    if (reason) *reason = "firmware defaults are not valid Bluejay settings: " + why;
+    return false;
+  }
+  if (old_id.layout_name != new_id.layout_name) {
+    if (reason) *reason = "target layout changed from " + old_id.layout_name + " to " + new_id.layout_name;
+    return false;
+  }
+  if (old_id.fw_main != new_id.fw_main || old_id.fw_sub != new_id.fw_sub ||
+      old_id.layout_version != new_id.layout_version || old_id.pwm_khz != new_id.pwm_khz) {
+    if (reason) *reason = "firmware identity, EEPROM layout, or PWM frequency changed";
+    return false;
+  }
+  if (reason) reason->clear();
+  return true;
+}
+
+bool bj_migrate_settings(const std::vector<uint8_t>& old_page,
+                         const std::vector<uint8_t>& new_defaults,
+                         std::vector<uint8_t>* migrated,
+                         std::string* reason) {
+  if (!migrated) {
+    if (reason) *reason = "output buffer is null";
+    return false;
+  }
+  if (old_page.size() != new_defaults.size()) {
+    if (reason) *reason = "old and new settings pages have different sizes";
+    return false;
+  }
+
+  BluejayIdentity old_id{};
+  BluejayIdentity new_id{};
+  std::string why;
+  if (!identity_from_page(old_page, &old_id, &why)) {
+    if (reason) *reason = "existing settings are not compatible Bluejay settings: " + why;
+    return false;
+  }
+  if (!identity_from_page(new_defaults, &new_id, &why)) {
+    if (reason) *reason = "firmware defaults are not valid Bluejay settings: " + why;
+    return false;
+  }
+  if (old_id.layout_name != new_id.layout_name) {
+    if (reason) *reason = "target layout changed from " + old_id.layout_name + " to " + new_id.layout_name;
+    return false;
+  }
+
+  *migrated = new_defaults;
+
+  // Preserve only documented user settings. Identity, target, PWM frequency,
+  // and unknown/reserved bytes always come from the new firmware defaults.
+  const uint8_t stable_offsets[] = {
+    BJ::OFF_STARTUP_POWER_MIN,
+    BJ::OFF_STARTUP_POWER_MAX,
+    BJ::OFF_DITHERING,
+    BJ::OFF_MOTOR_DIRECTION,
+    BJ::OFF_BRAKING_STRENGTH,
+    BJ::OFF_COMMUTATION_TIMING,
+    BJ::OFF_BEEP_STRENGTH,
+    BJ::OFF_BEACON_STRENGTH,
+    BJ::OFF_BEACON_DELAY,
+    BJ::OFF_DEMAG_COMPENSATION,
+    BJ::OFF_TEMPERATURE_PROTECTION,
+    BJ::OFF_BRAKE_ON_STOP,
+    BJ::OFF_LED_CONTROL,
+    BJ::OFF_POWER_RATING,
+    BJ::OFF_FORCE_EDT_ARM,
+  };
+  for (uint8_t off : stable_offsets) (*migrated)[off] = old_page[off];
+
+  // These fields changed semantics between layout revisions. Preserve them
+  // only when both sides use the same format family.
+  if ((old_id.layout_version == 200 && new_id.layout_version == 200) ||
+      (old_id.layout_version >= 201 && new_id.layout_version >= 201)) {
+    (*migrated)[BJ::OFF_RPM_POWER_SLOPE] = old_page[BJ::OFF_RPM_POWER_SLOPE];
+  }
+  if ((old_id.layout_version < 205 && new_id.layout_version < 205) ||
+      (old_id.layout_version >= 205 && new_id.layout_version >= 205)) {
+    (*migrated)[BJ::OFF_STARTUP_BEEP] = old_page[BJ::OFF_STARTUP_BEEP];
+  }
+  if (old_id.layout_version >= 209 && new_id.layout_version >= 209 &&
+      old_id.pwm_khz == 0 && new_id.pwm_khz == 0) {
+    (*migrated)[BJ::OFF_THRESHOLD_48to24] = old_page[BJ::OFF_THRESHOLD_48to24];
+    (*migrated)[BJ::OFF_THRESHOLD_96to48] = old_page[BJ::OFF_THRESHOLD_96to48];
+  }
+
+  if (reason) reason->clear();
+  return true;
+}
+
 bool bj_parse_settings(const BluejayRawEeprom& raw, const BluejayIdentity& /*id*/, BluejaySettings* out) {
   if (!out) return false;
   out->startup_power_min = raw.bytes[BJ::OFF_STARTUP_POWER_MIN];

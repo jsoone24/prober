@@ -878,17 +878,6 @@ int main(int argc, char** argv){
   };
   int total = esc_count>0? esc_count : 8;
 
-  auto direct_warmup = [&](int idx0) -> bool {
-    uint16_t direct = (uint16_t)(0x0004u + (uint16_t)(idx0 & 0xFF));
-    SelectionReport drep;
-    auto dsig = fw.diagnostic_init_flash_direct(direct, 1, &drep);
-    if (dsig.has_value()) {
-      fw.reset_selected(ResetMode::ExitBootloader);
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    return dsig.has_value();
-  };
-
   auto recover_index_from_direct = [&](int idx0) -> bool {
     uint16_t direct = (uint16_t)(0x0004u + (uint16_t)(idx0 & 0xFF));
 
@@ -1590,7 +1579,9 @@ int main(int argc, char** argv){
     bool read_ok = fl.read_settings_full(ref_idx, &rr, /*allow_alt_addressing=*/true);
     fw.reset_selected(ResetMode::ExitBootloader);
     if (!read_ok) {
-      log.info("Bluejay auto-hex: could not read ESC" + std::to_string(ref_idx + 1) + " identity");
+      std::string why = rr.error.empty() ? "identity read failed" : rr.error;
+      log.info("Bluejay auto-hex: could not use ESC" + std::to_string(ref_idx + 1) + " identity: " + why);
+      log.info("If this ESC still runs BLHeli_S, select an explicit Bluejay HEX and use --settings erase.");
       ndjson_emit(args.ui_json, "{\"type\":\"op_done\",\"op\":\"flash\",\"success\":false}");
       return exit_and_return(1);
     }

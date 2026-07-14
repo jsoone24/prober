@@ -101,8 +101,11 @@ prober --port COM5 --hex firmware.hex --all --verify
 # Flash one ESC (1-based index)
 prober --port COM5 --hex firmware.hex --index 2 --verify fast
 
-# Auto-resolve Bluejay firmware from ESC identity
+# Auto-resolve Bluejay firmware from an ESC already running Bluejay
 prober --port COM5 --hex auto --all --verify
+
+# Replacing BLHeli_S requires an explicit target and fresh Bluejay defaults
+prober --port COM5 --hex tools/bluejay_firmware/v0.21.0/A_H_30_48_v0.21.0.hex --all --settings erase --verify
 
 # Read settings from all ESCs
 prober --port COM5 --read --all
@@ -146,7 +149,7 @@ prober --port COM5 --hex firmware.hex --all --verify --set MOTOR_DIRECTION=2
 | `--dry-run` | off | Simulate flash without writing |
 | `--verify-all-bytes` | off | Verify every byte (not just written pages) |
 | `--assume-sig SIG` | | Override device signature detection |
-| `--settings MODE` | preserve | `preserve`, `erase`, or `migrate` |
+| `--settings MODE` | preserve | `preserve` for the same firmware identity, `migrate` for compatible Bluejay upgrades, or `erase` when replacing BLHeli_S |
 | `--set KEY=VALUE` | | Apply setting after flash (repeatable) |
 | `--bluejay-version VER` | 0.21.0 | Bluejay version for `--hex auto` |
 | `--bluejay-dir PATH` | | Override firmware search directory |
