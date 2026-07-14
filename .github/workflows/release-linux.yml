@@ -1,0 +1,67 @@
+name: Release Linux CLI
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Configure release build
+        run: >-
+          cmake -S . -B build-release -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_GUI=OFF
+          -DBUILD_TESTING=ON
+
+      - name: Build
+        run: cmake --build build-release --parallel
+
+      - name: Test
+        run: ctest --test-dir build-release --output-on-failure
+
+      - name: Package Linux x86_64 bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          package="prober-${version}-linux-x86_64"
+          root="dist/${package}"
+
+          mkdir -p "${root}/tools/bluejay_firmware"
+          mkdir -p "${root}/tools/c2_firmware"
+          mkdir -p "${root}/tools/avrdude"
+
+          install -m 755 build-release/prober "${root}/prober"
+          strip --strip-unneeded "${root}/prober"
+          install -m 644 README.md LICENSE "${root}/"
+
+          cp -a tools/bluejay_firmware/v0.21.0 "${root}/tools/bluejay_firmware/"
+          install -m 644 tools/bluejay_firmware/README.txt "${root}/tools/bluejay_firmware/README.txt"
+          install -m 644 tools/c2_firmware/uno_nano.hex tools/c2_firmware/README.txt "${root}/tools/c2_firmware/"
+          install -m 755 tools/avrdude/avrdude "${root}/tools/avrdude/avrdude"
+          install -m 644 tools/avrdude/avrdude_linux.conf "${root}/tools/avrdude/avrdude_linux.conf"
+
+          tar -C dist -czf "dist/${package}.tar.gz" "${package}"
+          sha256sum "dist/${package}.tar.gz" > "dist/${package}.tar.gz.sha256"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          package="prober-${version}-linux-x86_64"
+          gh release create "${GITHUB_REF_NAME}" \
+            "dist/${package}.tar.gz" \
+            "dist/${package}.tar.gz.sha256" \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes
