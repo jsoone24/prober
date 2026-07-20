@@ -37,6 +37,10 @@ sudo usermod -aG uucp $USER
 sudo usermod -aG dialout $USER
 ```
 
+### Hardware guides
+
+- [Holybro X500 V2 / Pixhawk 6C: BLHeli_S to Bluejay, bidirectional DShot, RPM logging, and telemetry troubleshooting](docs/holybro-x500v2-pixhawk6c-bluejay.md)
+
 ---
 
 ## Features
